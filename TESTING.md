@@ -2,6 +2,55 @@
 
 Three automated layers plus the manual iPad protocol.
 
+## Lasso selection and current-view exports (2026-12-11)
+
+- `npm run typecheck`, `npm run build`, `npm run package` and `npm run check:release`:
+  PASS (both TypeScript configurations; 25 release checks).
+- `npm test`: 372 / 374 PASS, including all three new selection / view unit tests.
+  The same two pressure-geometry snapshot failures reproduce with identical hashes on
+  an untouched archive of this branch's starting commit `3476783` (369 / 371 PASS).
+- `HN_ONLY='export:' HANDNOTE_CHROME=/usr/bin/chromium npm run test:browser`:
+  12 / 12 PASS in Chromium 158. Covers the existing custom-page, Markdown composite
+  and document export tests as well as:
+  - Freehand / rectangular lasso, notebook / Infinite Board, PNG / SVG / PDF saves
+    and real PNG clipboard writes (the twelve selection combinations).
+  - Ink, highlighter, images, text, formulas, connectors, grouped shapes and mind maps;
+    filtered-out objects inside the export rectangle remain excluded.
+  - Previewed partial text without realizing its split; selected board frames without
+    implicitly including objects on their paper; standalone SVG attachment images.
+  - Current-view More action, no automatic save, clipboard denial / retry, and document /
+    camera snapshots. The saved PNG is byte-identical to the original view painter.
+- Full Chromium suite: 124 / 127 reported PASS, including all five new browser tests.
+  The three known failing assertions (toolbar order, pen-slider count and shape-pen
+  scribble) also reproduce separately on `3476783` in this environment. Optional model /
+  font cases still log SKIPPED when assets are absent (the runner counts those as PASS).
+
+Selection exports use the selected objects' outward-rounded rectangular bounds, not a
+polygonal crop or a screenshot. Original object coordinates, z-order, groups and the
+lasso's previewed text fragments are preserved; the export background is blank white,
+except for selected page frames. No extra spatial selection is performed. The shared
+ready dialog and PNG clipboard helper retain the existing canvas limits, snapshot,
+permission-error and fresh-click/Safari activation handling.
+
+All tests use the repository's browser lab and an untouched source archive under
+`test-output/baseline/`. No external vault was accessed, no plugin was deployed, and
+Obsidian was not launched. Real Obsidian, iPadOS / Safari and Apple Pencil: NOT RUN.
+
+### Manual verification after loading the build yourself
+
+1. In a notebook and an Infinite Board, select mixed content with each lasso mode.
+   Use **Export selection** at the right of the black floating selection-action bar
+   (beside AI tools), not the lasso-tool selector. Choose each format and check both
+   save and copy. Pasting must yield only the selected content as PNG, with no handles
+   or lasso outline; copying must not create a file beside the note.
+2. Check filtered-out objects, grouped objects outside the loop, partial text, a rotated /
+   cropped image, a formula and a selected board frame. Opening or copying an export
+   must not change the note or add an undo step.
+3. On a zoomed / panned board, use **Export the current view as PNG** from More.
+   Check its ready dialog, original framing and PNG-only output; copying must not save.
+4. On iPad, tap **Copy to clipboard** directly after preparation and paste into another
+   app. Deny clipboard permission once: the error must leave the export ready for retry.
+
 ## Custom page export and clipboard (feature branch)
 
 - `npm run typecheck`: PASS (both TypeScript configurations).

@@ -180,3 +180,230 @@ t('custom export: a denied clipboard write keeps the export ready for retry', as
     assert(await page.evaluate(() => window.__notices.includes('Image copied to clipboard.') && window.__saveCalls === 0), 'retry succeeds without saving');
   } finally { await restoreClipboard(page); }
 });
+
+async function selectionFixture(page, board, mode) {
+  await page.evaluate(async ({ board, mode }) => {
+    const ed = window.__hn.editor, doc = structuredClone(window.__exportFixture), template = doc.pages[0];
+    const image = document.createElement('canvas'); image.width = image.height = 4;
+    image.getContext('2d').fillStyle = '#00ff00'; image.getContext('2d').fillRect(0, 0, 4, 4);
+    const stroke = (id, tool, color, y) => ({ id, tool, color, engine: 1, zoom: 1, hasPressure: false,
+      params: structuredClone(ed.getSettings().pens[tool].params), created: 0,
+      samples: Array.from({ length: 20 }, (_, i) => ({ x: 110 + i * 5, y, p: 0.5, t: i * 10 })) });
+    const shape = { type: 'shape', kind: 'rect', created: 0, strokeWidth: 2, fillOpacity: 1, w: 20, h: 20 };
+    doc.pages = [{ ...template, width: 595, height: 842, background: { ...template.background, paper: '#ff0000' },
+      strokes: [{ ...stroke('ink', 'fountain', '#0000ff', 130), g: 'selected-group' }, stroke('highlight', 'highlighter', '#ffff00', 160)],
+      items: [
+        { id: 'image', type: 'image', x: 110, y: 180, w: 30, h: 30, created: 0, src: image.toDataURL(), natW: 4, natH: 4 },
+        { id: 'text', type: 'text', x: 110, y: 225, w: 80, h: 30, created: 0, text: 'Selected', size: 15,
+          color: '#000000', font: 'sans', bold: false, italic: false, align: 'left', autoWidth: true },
+        { id: 'formula', type: 'formula', x: 205, y: 230, w: 45, h: 30, created: 0, latex: 'x^2', size: 14, color: '#000000' },
+        { ...shape, id: 'excluded', x: 175, y: 180, stroke: '#ff0000', fill: '#ff0000' },
+        // Group expansion is the lasso's decision, even outside the loop and with shapes filtered out.
+        { ...shape, id: 'grouped', g: 'selected-group', x: 320, y: 190, stroke: '#ff00ff', fill: '#ff00ff' },
+        { id: 'mindmap', type: 'mindmap', g: 'selected-group', x: 250, y: 270, w: 60, h: 30, created: 0,
+          root: { id: 'root', text: 'Map', children: [] }, theme: 'minimal', layout: 'right', scale: 0.3 },
+        { id: 'arrow', type: 'shape', kind: 'arrow', x: 120, y: 280, w: 100, h: 0, a: [120, 280], b: [220, 280],
+          stroke: '#000000', strokeWidth: 2, fill: null, fillOpacity: 1, created: 0 },
+      ], ...(board ? { board: { origin: [0, 0], frames: [] } } : {}),
+    }];
+    ed.setDocument(doc);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    ed.setTool('lasso');
+    ed.getSettings().lasso.mode = mode;
+    ed.getSettings().lasso.filter.shapes = false;
+    ed.setView({ x: board ? 0 : -297.5, y: 0, zoom: 1 });
+    const viewport = document.querySelector('.hn-viewport');
+    const points = mode === 'rect' ? [[80, 90], [290, 310]] : Array.from({ length: 41 }, (_, i) => {
+      const a = i * Math.PI * 2 / 40;
+      return [185 + 110 * Math.cos(a), 200 + 120 * Math.sin(a)];
+    });
+    for (let i = 0; i < points.length; i++) {
+      const p = ed.pageToClient(0, ...points[i]);
+      viewport.dispatchEvent(new PointerEvent(i ? 'pointermove' : 'pointerdown', { bubbles: true, cancelable: true,
+        pointerId: 99, pointerType: 'pen', isPrimary: true, clientX: p.x, clientY: p.y, buttons: 1, pressure: 0.5 }));
+    }
+    const p = ed.pageToClient(0, ...points.at(-1));
+    viewport.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 99,
+      pointerType: 'pen', isPrimary: true, clientX: p.x, clientY: p.y, buttons: 0, pressure: 0 }));
+    window.__selectionBefore = window.__hn.serialize();
+  }, { board, mode });
+}
+
+async function chooseSelectionFormat(page, format) {
+  await page.locator('.hn-lasso-bar').getByRole('button', { name: 'Export selection', exact: true }).click();
+  await page.locator('.hn-selection-export').getByRole('button', { name: `Export as ${format.toUpperCase()}`, exact: true }).click();
+  await page.getByRole('button', { name: 'Copy to clipboard', exact: true }).waitFor();
+}
+
+async function pngPixels(page, file) {
+  return page.evaluate(async file => {
+    const blob = file ? new Blob([Uint8Array.from(file.bytes)], { type: file.type }) : await (await navigator.clipboard.read())[0].getType('image/png');
+    const bitmap = await createImageBitmap(blob), canvas = document.createElement('canvas');
+    canvas.width = bitmap.width; canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d'); ctx.drawImage(bitmap, 0, 0); bitmap.close();
+    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    const colors = { red: 0, green: 0, blue: 0, magenta: 0, dark: 0 };
+    for (let i = 0; i < data.length; i += 4) {
+      const [r, g, b] = [data[i], data[i + 1], data[i + 2]];
+      if (r > 240 && g < 20 && b < 20) colors.red++;
+      if (r < 20 && g > 240 && b < 20) colors.green++;
+      if (r < 20 && g < 20 && b > 240) colors.blue++;
+      if (r > 240 && g < 20 && b > 240) colors.magenta++;
+      if (r < 20 && g < 20 && b < 20) colors.dark++;
+    }
+    const result = { width: canvas.width, height: canvas.height, colors };
+    canvas.width = canvas.height = 0;
+    return result;
+  }, file);
+}
+
+t('selection export: both lasso shapes, notebooks and boards save PNG/SVG/PDF and copy only selected objects', async ({ page, base, assert, shot }) => {
+  await open(page, base);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
+  await preserveClipboard(page);
+  try {
+    for (const board of [false, true]) for (const mode of ['free', 'rect']) for (const format of ['png', 'svg', 'pdf']) {
+      await selectionFixture(page, board, mode);
+      const label = `${board ? 'board' : 'notebook'}/${mode}/${format}`;
+      const picked = await page.evaluate(() => {
+        const s = window.__hn.editor.lasso.selection;
+        return { strokes: [...s.strokeIds], items: [...s.itemIds] };
+      });
+      assert(picked.strokes.length === 2 && picked.items.includes('grouped') && picked.items.includes('image') &&
+        picked.items.includes('text') && picked.items.includes('formula') && picked.items.includes('arrow') && picked.items.includes('mindmap') && !picked.items.includes('excluded'), `${label}: actual lasso filters and group expansion`);
+      if (!board && mode === 'free' && format === 'png') await shot('selection-export-floating-bar');
+      await chooseSelectionFormat(page, format);
+      const file = await save(page);
+      assert(file.name === `Export test selection.${format}`, `${label}: a selection file, no page/ZIP export`);
+      if (format === 'png') {
+        const png = await pngPixels(page, file);
+        assert(png.width < 1500 && png.height < 1000 && !png.colors.red && png.colors.green && png.colors.blue && png.colors.magenta && png.colors.dark, `${label}: tight content, including ink/image/text/grouped shape, no page or excluded red object`);
+      } else if (format === 'svg') {
+        const svg = Buffer.from(file.bytes).toString();
+        assert(svg.includes('Selected') && svg.includes('>Map</tspan>') && svg.includes('data:image/png') && !svg.includes('#ff0000') && svg.includes('#0000ff'), `${label}: standalone selected vector/text/image/mind-map objects`);
+      } else {
+        const pdf = await PDFDocument.load(Uint8Array.from(file.bytes));
+        assert(pdf.getPageCount() === 1 && pdf.getPage(0).getWidth() < 350 && pdf.getPage(0).getHeight() < 250, `${label}: selection-sized PDF, not the notebook or view`);
+      }
+      await chooseSelectionFormat(page, format);
+      const saves = await page.evaluate(() => {
+        window.__hn.editor.getDocument().pages[0].strokes[0].color = '#ff0000';
+        window.__copyBefore = window.__hn.serialize();
+        return window.__saveCalls;
+      });
+      await page.getByRole('button', { name: 'Copy to clipboard', exact: true }).click();
+      await page.waitForFunction(() => !document.querySelector('.test-modal'));
+      const png = await pngPixels(page);
+      assert(!png.colors.red && png.colors.green && png.colors.blue && png.colors.magenta && png.colors.dark, `${label}: clipboard is PNG of the same snapshot with no selection controls`);
+      assert(await page.evaluate(saves => window.__saveCalls === saves && window.__hn.serialize() === window.__copyBefore, saves), `${label}: copy neither saves nor edits the document`);
+    }
+  } finally { await restoreClipboard(page); }
+});
+
+t('selection export: a previewed partial text selection exports without realizing the split', async ({ page, base, assert }) => {
+  await open(page, base);
+  await selectionFixture(page, false, 'rect');
+  await page.evaluate(() => {
+    const ed = window.__hn.editor, pg = ed.getDocument().pages[0], original = pg.items.find(it => it.id === 'text');
+    const part = { ...original, id: 'preview', text: 'Sel', w: 35 };
+    ed.lasso.setSelection({ pageId: pg.id, strokeIds: new Set(), itemIds: new Set(['preview']) }, null,
+      { pageId: pg.id, base: pg.items, items: pg.items.flatMap(it => it === original ? [part, { ...original, id: 'rest', text: 'ected', x: 145 }] : [it]) });
+    window.__selectionBefore = window.__hn.serialize();
+  });
+  await chooseSelectionFormat(page, 'svg');
+  const file = await save(page), svg = Buffer.from(file.bytes).toString();
+  assert(svg.includes('>Sel</tspan>') && !svg.includes('ected') && !svg.includes('Selected'), 'exports only the previewed text fragment');
+  assert(await page.evaluate(() => window.__hn.serialize() === window.__selectionBefore), 'no set-items operation or undo change caused by export');
+});
+
+t('selection export: a selected board frame does not pull in unselected objects on its paper', async ({ page, base, assert }) => {
+  await open(page, base);
+  await selectionFixture(page, true, 'rect');
+  await page.evaluate(() => {
+    const ed = window.__hn.editor, doc = structuredClone(ed.getDocument()), pg = doc.pages[0];
+    pg.strokes = [];
+    pg.items = [{ ...pg.items.find(it => it.id === 'excluded'), x: -280, y: -80 }];
+    pg.board.frames = [{ id: 'frame', x: -300, y: -100, width: 120, height: 160,
+      background: { ...pg.background, kind: 'blank', paper: '#00ff00' } }];
+    ed.setDocument(doc); ed.setView({ x: -400, y: -200, zoom: 1 });
+    ed.lasso.setSelection({ pageId: pg.id, strokeIds: new Set(), itemIds: new Set(), frameIds: new Set(['frame']) });
+    window.__selectionBefore = window.__hn.serialize();
+  });
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
+  await preserveClipboard(page);
+  try {
+    for (const format of ['png', 'svg', 'pdf']) {
+      await chooseSelectionFormat(page, format);
+      await page.getByRole('button', { name: 'Copy to clipboard', exact: true }).click();
+      await page.waitForFunction(() => !document.querySelector('.test-modal'));
+      const png = await pngPixels(page);
+      assert(!png.colors.red && png.colors.green && Math.abs(png.height / png.width - 4 / 3) < 0.01, `${format}: frame paper only, negative origin and tight bounds retained`);
+    }
+    assert(await page.evaluate(() => window.__saveCalls === 0 && window.__hn.serialize() === window.__selectionBefore), 'frame-only copies do not write files or modify the board');
+  } finally { await restoreClipboard(page); }
+});
+
+t('selection export: SVG embeds local attachment blob images instead of temporary URLs', async ({ page, base, assert }) => {
+  await open(page, base);
+  await selectionFixture(page, false, 'rect');
+  await page.evaluate(async () => {
+    const ed = window.__hn.editor, pg = ed.getDocument().pages[0], image = pg.items.find(it => it.type === 'image');
+    image.src = URL.createObjectURL(await (await fetch(image.src)).blob());
+    ed.lasso.setSelection({ pageId: pg.id, strokeIds: new Set(), itemIds: new Set([image.id]) });
+  });
+  await chooseSelectionFormat(page, 'svg');
+  const svg = Buffer.from((await save(page)).bytes).toString();
+  assert(svg.includes('href="data:image/png;base64,') && !svg.includes('blob:'), 'saved SVG remains standalone after the attachment blob URL expires');
+});
+
+t('current-view export: the More action offers save/copy with the original PNG framing and no automatic write', async ({ page, base, assert }) => {
+  await open(page, base);
+  await selectionFixture(page, true, 'rect');
+  await page.evaluate(async () => {
+    const ed = window.__hn.editor;
+    ed.lasso.clear(); ed.setView({ x: 80, y: 100, zoom: 2 });
+    window.__viewBefore = { ...ed.viewRect };
+    window.__viewDoc = structuredClone(ed.getDocument());
+    window.__viewReference = await window.__hn.viewPngReference();
+  });
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
+  await preserveClipboard(page);
+  try {
+    await page.locator('.hn-more-btn').click();
+    await page.getByRole('button', { name: 'Export the current view as PNG', exact: true }).click();
+    await page.getByRole('button', { name: 'Copy to clipboard', exact: true }).waitFor();
+    assert(await page.evaluate(() => window.__saveCalls === 0), 'opening the view export never writes a file or opens a picker');
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      write: async () => { throw new DOMException('Permission denied', 'NotAllowedError'); },
+    } }));
+    await page.getByRole('button', { name: 'Copy to clipboard', exact: true }).click();
+    await page.waitForFunction(() => window.__notices.some(n => n.startsWith('Could not copy image:')));
+    assert(await page.getByRole('button', { name: 'Copy to clipboard', exact: true }).isEnabled(), 'denied view copy remains ready for retry');
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: window.__nativeClipboard }));
+    await page.evaluate(() => {
+      const ed = window.__hn.editor;
+      ed.setView({ x: -2000, y: -2000, zoom: 0.5 });
+      ed.getDocument().pages[0].items = [];
+      window.__copyBefore = window.__hn.serialize();
+    });
+    await page.getByRole('button', { name: 'Copy to clipboard', exact: true }).click();
+    await page.waitForFunction(() => !document.querySelector('.test-modal'));
+    const png = await pngPixels(page), r = await page.evaluate(() => window.__viewBefore);
+    assert(png.width === Math.round(r.w * r.zoom * 2) && png.height === Math.round(r.h * r.zoom * 2), 'same current-view dimensions at 2× screen pixels');
+    assert(png.colors.red && png.colors.green && png.colors.blue, 'view export includes the visible background and unselected objects, not just the lasso snapshot');
+    assert(await page.evaluate(() => window.__saveCalls === 0 && window.__copyBefore === window.__hn.serialize()), 'view copy has no vault/device write and no document changes');
+    // Saving remains an explicit choice and produces PNG only.
+    await page.evaluate(() => {
+      const ed = window.__hn.editor; ed.setDocument(window.__viewDoc); ed.setView({ x: 80, y: 100, zoom: 2 });
+    });
+    await page.locator('.hn-more-btn').click();
+    await page.getByRole('button', { name: 'Export the current view as PNG', exact: true }).click();
+    await page.getByRole('button', { name: 'Save to device…', exact: true }).waitFor();
+    const file = await save(page), saved = await pngPixels(page, file);
+    assert(file.name === 'Export test view.png' && file.type === 'image/png' && saved.width === png.width && saved.height === png.height, 'explicit save is the same PNG view');
+    assert(await page.evaluate(async file => {
+      const expected = new Uint8Array(await window.__viewReference.arrayBuffer());
+      return expected.length === file.bytes.length && expected.every((value, i) => value === file.bytes[i]);
+    }, file), 'PNG is byte-identical to the original current-view painter, including framing');
+  } finally { await restoreClipboard(page); }
+});

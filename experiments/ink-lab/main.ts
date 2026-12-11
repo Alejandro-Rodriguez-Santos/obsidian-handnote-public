@@ -1,4 +1,4 @@
-import { openDocumentExport } from '../../src/plugin/pdf-export';
+import { openDocumentExport, openSelectionExport, openCurrentViewExport } from '../../src/plugin/pdf-export';
 import type { App } from 'obsidian';
 import type { HandNoteView } from '../../src/plugin/view';
 /**
@@ -12,6 +12,7 @@ import type { ExportScope } from '../../src/document/page-selection';
 import { parseDocument, serializeDocument } from '../../src/document/codec';
 import { documentMenuActions } from '../../src/ui/document-actions';
 import { pagesToPdf } from '../../src/rendering/pdf-export';
+import { renderPageToCanvas } from '../../src/rendering/paint';
 import { setDocRenderer, registerSources, setDocCacheBudget, ensureDocPage, docPageImage, docCacheStats } from '../../src/rendering/doc-layer';
 import { setLanguage, t } from '../../src/ui/i18n';
 import { AIService, defaultAISettings, type AISettings } from '../../src/ai/service';
@@ -214,6 +215,8 @@ const editor = new HandNoteEditor(container, loadDoc(), settings, {
   ai,
   recognizer,
   exportPage: (index, kind) => exports.push({ index, kind }),
+  exportView: () => openCurrentViewExport(exportApp(), exportView()),
+  exportSelection: (format, selection) => openSelectionExport(exportApp(), exportView(), format, selection),
   openLink: (linktext) => (((window as any).__links ??= { opened: [], pick: null }).opened.push(linktext)),
   pickLink: () => Promise.resolve(((window as any).__links ??= { opened: [], pick: null }).pick),
   menuActions: [
@@ -234,8 +237,17 @@ const editor = new HandNoteEditor(container, loadDoc(), settings, {
 
 
 function exportDocument(format: 'png' | 'svg' | 'pdf', scope?: ExportScope): void {
-  openDocumentExport({ vault: { getAbstractFileByPath: () => null } } as unknown as App,
-    { file: { basename: 'Export test', parent: { path: '/' } }, editor, getDocument: () => editor.getDocument() } as unknown as HandNoteView, format, scope);
+  openDocumentExport(exportApp(), exportView(), format, scope);
+}
+
+function exportApp(): App {
+  return { vault: {
+    getAbstractFileByPath: () => null,
+    createBinary: async (path: string) => { throw new Error(`Unexpected vault write: ${path}`); },
+  } } as unknown as App;
+}
+function exportView(): HandNoteView {
+  return { file: { basename: 'Export test', parent: { path: '/' } }, editor, getDocument: () => editor.getDocument() } as unknown as HandNoteView;
 }
 
 // test hooks
@@ -243,6 +255,15 @@ function exportDocument(format: 'png' | 'svg' | 'pdf', scope?: ExportScope): voi
   setLanguage,
   pagesToPdf,
   openDocumentExport: exportDocument,
+  /** Reference for the original current-view painter (no modal or filesystem). */
+  viewPngReference: async () => {
+    const canvas = document.createElement('canvas'), rect = editor.viewRect;
+    try {
+      const scale = Math.min(rect.zoom * 2, 8192 / Math.max(rect.w, rect.h), Math.sqrt(16e6 / (rect.w * rect.h)));
+      renderPageToCanvas(canvas, editor.getDocument().pages[0], editor.cache, scale, rect);
+      return await new Promise<Blob>((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error('Reference PNG failed')), 'image/png'));
+    } finally { canvas.width = canvas.height = 0; }
+  },
   setDocRenderer, registerSources,
   setDocCacheBudget, ensureDocPage, docPageImage, docCacheStats,
   local,

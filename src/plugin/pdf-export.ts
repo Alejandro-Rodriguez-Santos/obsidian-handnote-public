@@ -8,6 +8,8 @@ import { t } from '../ui/i18n';
 import { parsePageSelection, type ExportScope } from '../document/page-selection';
 import { pagesToClipboardPng } from '../rendering/clipboard-export';
 import { writePngToClipboard } from '../utils/clipboard';
+import { selectionImageHrefs, type SelectionExport } from '../rendering/selection-export';
+import { currentViewToPng } from '../rendering/view-export';
 declare const require: (name: string) => any;
 
 type Format = 'pdf' | 'png' | 'svg';
@@ -18,13 +20,34 @@ export function openDocumentExport(app: App, view: HandNoteView, format: Format,
   if (view.file && view.editor) new DocumentExportModal(app, view, format, scope, index).open();
 }
 
+export function openSelectionExport(app: App, view: HandNoteView, format: Format, selection: SelectionExport): void {
+  if (active) { new Notice(t('exportPdfBusy')); return; }
+  if (view.file && view.editor) new DocumentExportModal(app, view, format, false, undefined, undefined, selection).open();
+}
+
+/** Freeze the camera and document before asynchronous preparation; never save on opening. */
+export function openCurrentViewExport(app: App, view: HandNoteView): void {
+  if (active) { new Notice(t('exportPdfBusy')); return; }
+  const editor = view.editor, file = view.file;
+  if (!editor || !file) return;
+  editor.commitPending();
+  const page = view.getDocument()?.pages[0];
+  if (!page?.board) return;
+  const snapshot = structuredClone(page), rect = { ...editor.viewRect };
+  new DocumentExportModal(app, view, 'png', undefined, undefined, {
+    file, description: false,
+    make: async signal => new File([await currentViewToPng(snapshot, rect, signal)], `${file.basename} view.png`, { type: 'image/png' }),
+  }).open();
+}
+
 /** Export preparation is separate from the save click: iOS share needs fresh user activation. */
 export class DocumentExportModal extends Modal {
   private readonly controller = new AbortController();
   private output: File | null = null;
   private makeClipboardImage: (() => Promise<Blob>) | null = null;
   constructor(app: App, private view: HandNoteView | null, private format: Format, private exportScope?: ExportScope, private index?: number,
-    private prepared?: { file: TFile; make(signal: AbortSignal, report: (n: number, total: number) => void): Promise<File> }) { super(app); }
+    private prepared?: { file: TFile; description?: boolean; make(signal: AbortSignal, report: (n: number, total: number) => void): Promise<File> },
+    private selection?: SelectionExport) { super(app); }
   onOpen(): void {
     this.titleEl.setText(t(this.format === 'pdf' ? 'exportPdf' : this.format === 'png' ? 'exportPagePng' : 'exportPageSvg'));
     if (this.prepared) { void this.runPrepared(); return; }
@@ -77,7 +100,7 @@ export class DocumentExportModal extends Modal {
       this.controller.signal.throwIfAborted();
       const output = this.output;
       if (output.type === 'image/png') this.makeClipboardImage = () => Promise.resolve(output);
-      this.showReady(true);
+      this.showReady(this.prepared.description !== false);
     } catch (e) {
       this.output = null;
       if (!this.controller.signal.aborted) progress.setText(`${t('exportFailed')}: ${e instanceof Error ? e.message : String(e)}`);
@@ -88,13 +111,15 @@ export class DocumentExportModal extends Modal {
     const view = this.view; if (!view) return;
     const file = view.file, editor = view.editor;
     if (!file || !editor) return;
-    editor.commitPending(); const doc = view.getDocument(); if (!doc) return;
+    if (!this.selection) editor.commitPending();
+    const doc = view.getDocument(); if (!doc) return;
     const current = this.index ?? editor.currentPageIndex();
     const indices = Array.isArray(scope) ? scope : scope ? doc.pages.map((_, i) => i) : [current];
     if (!indices.length || indices.some(i => !Number.isInteger(i) || i < 0 || i >= doc.pages.length)) return;
     // Snapshot: edits made while the export yields must not change its page contents.
-    const pages = structuredClone(indices.map(i => doc.pages[i]));
-    const suffix = scope === true || editor.isBoard ? '' : pages.length === 1 ? ` p${indices[0] + 1}` : ' selected';
+    const pages = structuredClone(this.selection ? [this.selection.page] : indices.map(i => doc.pages[i]));
+    const boxes = this.selection ? [structuredClone(this.selection.box)] : undefined;
+    const suffix = this.selection ? ' selection' : scope === true || editor.isBoard ? '' : pages.length === 1 ? ` p${indices[0] + 1}` : ' selected';
     const stem = `${file.basename}${suffix}`;
     const signal = this.controller.signal;
     active = true; this.contentEl.empty();
@@ -103,23 +128,29 @@ export class DocumentExportModal extends Modal {
     try {
       let blob: Blob, extension = this.format as string;
       const report = (n: number, total: number) => progress.setText(t('exportPdfProgress').replace('{n}', String(Math.min(n, total))).replace('{total}', String(total)));
-      if (this.format === 'pdf') blob = new Blob([await pagesToPdf(pages, { signal, onProgress: report })], { type: 'application/pdf' });
+      if (this.format === 'pdf') blob = new Blob([await pagesToPdf(pages, { signal, onProgress: report, boxes })], { type: 'application/pdf' });
       else {
         const files: { name: string; blob: Blob }[] = []; let bytes = 0;
         for (let i = 0; i < pages.length; i++) {
           signal.throwIfAborted(); report(i + 1, pages.length);
           const page = pages[i];
+          const vectorSvg = this.format === 'svg' && !page.doc && !page.board?.frames.some(frame => frame.doc);
+          if (vectorSvg || (this.selection && this.format === 'svg')) await prepareExportPage(page, signal, i + 1);
+          let imageHref: ((src: string) => string | null) | undefined;
+          if (this.selection && this.format === 'svg') {
+            const hrefs = await selectionImageHrefs(page, signal);
+            imageHref = src => hrefs.get(src) ?? null;
+          }
           let image: Blob;
-          if (this.format === 'svg' && !page.doc && !page.board?.frames.some(frame => frame.doc)) {
-            await prepareExportPage(page, signal, i + 1);
-            image = new Blob([pageToSvg(page, new GeometryCache())], { type: 'image/svg+xml' });
+          if (vectorSvg) {
+            image = new Blob([pageToSvg(page, new GeometryCache(), { box: boxes?.[i], imageHref })], { type: 'image/svg+xml' });
           } else {
-            const { canvas, box } = await renderExportCanvas(page, signal, this.format === 'svg', i + 1);
+            const { canvas, box } = await renderExportCanvas(page, signal, this.format === 'svg', i + 1, 'all', boxes?.[i]);
             try {
               if (this.format === 'png') image = await new Promise<Blob>((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error(t('exportPngFailed'))), 'image/png'));
               else {
                 const backgroundSvg = `<image x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" href="${canvas.toDataURL('image/png')}"/>`;
-                image = new Blob([pageToSvg(page, new GeometryCache(), { background: false, backgroundSvg })], { type: 'image/svg+xml' });
+                image = new Blob([pageToSvg(page, new GeometryCache(), { box, background: false, backgroundSvg, imageHref })], { type: 'image/svg+xml' });
               }
             } finally { canvas.width = canvas.height = 0; }
           }
@@ -134,7 +165,7 @@ export class DocumentExportModal extends Modal {
       signal.throwIfAborted();
       this.output = new File([blob], `${stem}.${extension}`, { type: blob.type });
       const output = this.output;
-      this.makeClipboardImage = output.type === 'image/png' ? () => Promise.resolve(output) : () => pagesToClipboardPng(pages, signal);
+      this.makeClipboardImage = output.type === 'image/png' ? () => Promise.resolve(output) : () => pagesToClipboardPng(pages, signal, boxes);
       this.showReady();
     } catch (e) {
       if (!signal.aborted) progress.setText(`${t('exportFailed')}: ${e instanceof Error ? e.message : String(e)}`);

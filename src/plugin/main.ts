@@ -21,9 +21,7 @@ import {
 import { serializeDocument } from '../document/codec';
 import { createDocument, defaultBackground, paperById, PAPER_PRESETS, type BackgroundKind } from '../document/model';
 import { createBoardDocument } from '../document/board';
-import { GeometryCache } from '../document/geometry-cache';
-import { framePage, renderPageToCanvas } from '../rendering/paint';
-import { preloadImages, setImageResolver } from '../rendering/items-paint';
+import { setImageResolver } from '../rendering/items-paint';
 import { languageOf, setLanguage, onLanguageChange, t, tf } from '../ui/i18n';
 import { AIService } from '../ai/service';
 import { myscriptHttp, obsidianHttp, renderAISettings, secretStorage, secretsSupported } from './ai-settings';
@@ -44,9 +42,8 @@ import { EmbedManager } from './embed';
 import { sanitizePluginSettings, type HandNotePluginSettings } from './plugin-settings';
 import { EXTENSION, HandNoteView, VIEW_TYPE } from './view';
 import { DocumentImporter, IMPORT_EXTENSIONS } from './import';
-import { ensureDocPage } from '../rendering/doc-layer';
 import { MdInkManager } from '../inkmd/md-ink-manager';
-import { openPdfExport, openDocumentExport } from './pdf-export';
+import { openPdfExport, openDocumentExport, openCurrentViewExport } from './pdf-export';
 import type { ExportScope } from '../document/page-selection';
 import { HandNoteLinks, pickNoteLink } from './links';
 
@@ -580,33 +577,8 @@ export default class HandNotePlugin extends Plugin {
   // Export
   // ---------------------------------------------------------------------------------------------
 
-  /** Whiteboard: export what is on screen as PNG (2× the screen pixels). */
-  async exportView(view: HandNoteView): Promise<void> {
-    const doc = view.getDocument();
-    const file = view.file;
-    const ed = view.editor;
-    const page = doc?.pages[0];
-    if (!file || !ed || !page?.board) return;
-    const r = ed.viewRect;
-    const folder = file.parent?.path && file.parent.path !== '/' ? `${file.parent.path}/` : '';
-    let path = normalizePath(`${folder}${file.basename} view.png`);
-    let i = 2;
-    while (this.app.vault.getAbstractFileByPath(path)) path = normalizePath(`${folder}${file.basename} view (${i++}).png`);
-    const scale = Math.min(r.zoom * 2, BOARD_EXPORT_SIDE / Math.max(r.w, r.h), Math.sqrt(BOARD_EXPORT_PIXELS / (r.w * r.h)));
-    await preloadImages(page);
-    for (const f of page.board.frames) if (f.doc) await ensureDocPage(framePage(f), scale);
-    const canvas = document.createElement('canvas');
-    renderPageToCanvas(canvas, page, ed.cache ?? new GeometryCache(), scale, { x: r.x, y: r.y, w: r.w, h: r.h });
-    const blob: Blob | null = await new Promise((res) => canvas.toBlob(res, 'image/png'));
-    canvas.width = 0;
-    canvas.height = 0;
-    if (!blob) {
-      new Notice(t('exportPngFailed'));
-      return;
-    }
-    await this.app.vault.createBinary(path, await blob.arrayBuffer());
-    new Notice(t('exportDone').replace('{path}', path));
-  }
+  /** Whiteboard: prepare the same current-view PNG, then ask whether to save or copy. */
+  exportView(view: HandNoteView): void { openCurrentViewExport(this.app, view); }
 
   async exportPage(view: HandNoteView, kind: 'png' | 'svg', index?: number): Promise<void> { openDocumentExport(this.app, view, kind, index === undefined ? undefined : false, index); }
 
@@ -614,10 +586,6 @@ export default class HandNotePlugin extends Plugin {
 
   exportPdf(view: HandNoteView): void { openPdfExport(this.app, view); }
 }
-
-/** Largest whiteboard PNG: a side and the pixel count iPad Safari can still draw into a canvas. */
-const BOARD_EXPORT_SIDE = 8192;
-const BOARD_EXPORT_PIXELS = 16e6;
 
 function formatStamp(d: Date): string {
   const p = (n: number) => (n < 10 ? '0' + n : String(n));
@@ -900,5 +868,4 @@ class HandNoteSettingTab extends PluginSettingTab {
     new Setting(adv).setName(t('set.deviceId')).setDesc(`${s.deviceId} — ${t('set.deviceIdDesc')}`);
   }
 }
-
 

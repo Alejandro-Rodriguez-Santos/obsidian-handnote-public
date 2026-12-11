@@ -1,4 +1,5 @@
 import type { Page } from '../document/model';
+import type { Bounds } from '../document/board';
 import { GeometryCache } from '../document/geometry-cache';
 import { pageRenderBox } from './paint';
 import { pdfExportScale, renderExportCanvas } from './pdf-export';
@@ -15,9 +16,9 @@ export function clipboardImageLayout(boxes: readonly { w: number; h: number }[])
   return { width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)), scale };
 }
 
-export async function pagesToClipboardPng(pages: readonly Page[], signal?: AbortSignal): Promise<Blob> {
+export async function pagesToClipboardPng(pages: readonly Page[], signal?: AbortSignal, exportBoxes?: readonly Bounds[]): Promise<Blob> {
   signal?.throwIfAborted();
-  const boxes = pages.map(page => pageRenderBox(page, new GeometryCache()));
+  const boxes = pages.map((page, i) => exportBoxes?.[i] ?? pageRenderBox(page, new GeometryCache()));
   const layout = clipboardImageLayout(boxes);
   const canvas = document.createElement('canvas');
   try {
@@ -28,7 +29,7 @@ export async function pagesToClipboardPng(pages: readonly Page[], signal?: Abort
     let y = 0;
     for (let i = 0; i < pages.length; i++) {
       signal?.throwIfAborted();
-      const rendered = await renderExportCanvas(pages[i], signal, false, i + 1);
+      const rendered = await renderExportCanvas(pages[i], signal, false, i + 1, 'all', boxes[i]);
       try {
         signal?.throwIfAborted();
         const w = boxes[i].w * layout.scale, h = boxes[i].h * layout.scale;

@@ -78,6 +78,7 @@ import { detectEnvironment, resolveInputMode, type InputMode } from '../input/in
 import { pressureVerdict, quantile } from '../input/diagnostics';
 import { DEFAULT_PEN_PARAMS, EXPERIMENTAL_FOUNTAIN } from '../ink/presets';
 import { ObjectController } from './objects';
+import { selectionExportSnapshot, type SelectionExport } from '../rendering/selection-export';
 
 export interface ReadingPosition {
   pageId: string;
@@ -106,6 +107,8 @@ export interface EditorHost {
   menuActions?: { label: string; icon?: string; diagnostic?: boolean; children?: { label: string; run: () => void }[]; run: () => void }[];
   /** Whiteboard (0.11): export what is on screen as PNG. */
   exportView?(): void;
+  /** Export a frozen lasso selection, not the page or camera window. */
+  exportSelection?(format: 'png' | 'svg' | 'pdf', selection: SelectionExport): void;
   /**
    * Store an inserted image (Obsidian: vault attachment) and return the src to keep in the note.
    * Without it, images are embedded as data URLs.
@@ -453,7 +456,8 @@ export class HandNoteEditor {
         notify: (m) => this.notify(m),
         assets: () => this.doc.assets ?? {},
         addAssets: (a) => this.addAssets(a),
-        action: (name, anchor) => (name === 'ai' ? this.openAIMenu(anchor) : name === 'convert' ? this.openConvertMenu(anchor) : this.openLassoColor(anchor)),
+        action: (name, anchor) => (name === 'ai' ? this.openAIMenu(anchor) : name === 'convert' ? this.openConvertMenu(anchor) : name === 'export' ? this.openSelectionExportMenu(anchor) : this.openLassoColor(anchor)),
+        features: { export: !!this.host.exportSelection },
         selectionChanged: (sel) => {
           if (sel) this.convertFlow.selectionReady();
         },
@@ -3298,6 +3302,23 @@ export class HandNoteEditor {
       if (c) colors.add(c.toLowerCase());
     }
     return colors.size === 1 ? [...colors][0] : null;
+  }
+
+  private openSelectionExportMenu(anchor: HTMLElement): void {
+    const p = this.openPopover('selection-export', anchor, 'hn-list-panel hn-selection-export');
+    if (!p) return;
+    const selected = this.lasso.selected();
+    const snapshot = selected ? selectionExportSnapshot(selected, this.cache) : null;
+    if (!snapshot) { this.closePopover(); return; }
+    renderListPicker(p.el, t('exportSelection'), [
+      { label: t('exportPagePng'), value: 'png' as const, active: false },
+      { label: t('exportPageSvg'), value: 'svg' as const, active: false },
+      { label: t('exportPdf'), value: 'pdf' as const, active: false },
+    ], format => {
+      this.closePopover();
+      this.host.exportSelection?.(format, snapshot);
+    });
+    p.place();
   }
 
   private openLassoColor(anchor: HTMLElement): void {

@@ -112,6 +112,7 @@ PERFORMANCE OF THIS SOFTWARE.
 */
 import { PDFDocument, rgb } from 'pdf-lib';
 import type { Page } from '../document/model';
+import type { Bounds } from '../document/board';
 import { GeometryCache } from '../document/geometry-cache';
 import { framePage, pageRenderBox, paintPaper, paintFrame, paintBoardBackground, paintPageContent } from './paint';
 import { renderDocForExport } from './doc-layer';
@@ -121,6 +122,8 @@ import { renderFormula } from './formula';
 import { t } from '../ui/i18n';
 
 export interface PdfExportOptions {
+  /** Explicit page-local export windows (selection exports do not use full-page bounds). */
+  boxes?: readonly Bounds[];
   signal?: AbortSignal;
   onProgress?(page: number, total: number): void;
   /** Compressed image budget. The final PDF needs another contiguous allocation when saved. */
@@ -128,9 +131,9 @@ export interface PdfExportOptions {
 }
 
 /** Bound every canvas independently; do not allocate a canvas for the whole notebook. */
-export function pdfExportScale(width: number, height: number): number {
+export function pdfExportScale(width: number, height: number, requested = 300 / 72): number {
   if (!(width > 0 && height > 0 && Number.isFinite(width + height))) throw new Error('Invalid page dimensions');
-  return Math.min(300 / 72, 8192 / Math.max(width, height), Math.sqrt(16_000_000 / (width * height)));
+  return Math.min(requested, 8192 / Math.max(width, height), Math.sqrt(16_000_000 / (width * height)));
 }
 
 /** High-quality 300-DPI background with vector ink; one page's raster layers at a time. */
@@ -148,7 +151,7 @@ export async function pagesToPdf(pages: readonly Page[], options: PdfExportOptio
       check();
       options.onProgress?.(i + 1, pages.length);
       const page = pages[i];
-      const { canvas: rendered, box } = await renderExportCanvas(page, options.signal, false, i + 1, 'below');
+      const { canvas: rendered, box } = await renderExportCanvas(page, options.signal, false, i + 1, 'below', options.boxes?.[i]);
       canvas = rendered;
       const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(
         (b) => b ? resolve(b) : reject(new Error(t('exportPdfFailed'))), 'image/jpeg', 0.98));
@@ -175,7 +178,7 @@ export async function pagesToPdf(pages: readonly Page[], options: PdfExportOptio
       }
       canvas.width = canvas.height = 0;
       if (page.items?.some(it => it.type === 'text' || it.type === 'formula')) {
-        canvas = (await renderExportCanvas(page, options.signal, false, i + 1, 'above')).canvas;
+        canvas = (await renderExportCanvas(page, options.signal, false, i + 1, 'above', options.boxes?.[i])).canvas;
         const top = await new Promise<Blob>((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error(t('exportPdfFailed'))), 'image/png'));
         canvas.width = canvas.height = 0; check(); totalBytes += top.size;
         if (totalBytes > maxBytes) throw new Error(t('exportPdfTooLarge'));
@@ -204,13 +207,13 @@ export async function prepareExportPage(page: Page, signal?: AbortSignal, pageNu
 }
 
 /** Shared sequential renderer for PNG, PDF and the background embedded in SVG. Caller releases canvas. */
-export async function renderExportCanvas(page: Page, signal?: AbortSignal, backgroundOnly = false, pageNumber = 1, layer: 'all' | 'below' | 'above' = 'all') {
+export async function renderExportCanvas(page: Page, signal?: AbortSignal, backgroundOnly = false, pageNumber = 1, layer: 'all' | 'below' | 'above' = 'all', exportBox?: Bounds) {
   const check = () => signal?.throwIfAborted();
   const canvas = document.createElement('canvas');
   try {
     // A page-local cache can be released after each page instead of retaining every outline.
     const geo = new GeometryCache();
-    const box = pageRenderBox(page, geo);
+    const box = exportBox ?? pageRenderBox(page, geo);
     const scale = pdfExportScale(box.w, box.h);
     const missing = () => new Error(t('exportPdfMissing').replace('{n}', String(pageNumber)));
     await prepareExportPage(page, signal, pageNumber);

@@ -36,7 +36,7 @@ export interface LassoHost {
   assets(): Record<string, Asset>;
   addAssets(a: Record<string, Asset>): void;
   /** Floating-bar actions handled by the editor (AI menu, colour). */
-  action(name: 'ai' | 'convert' | 'color', anchor: HTMLElement): void;
+  action(name: 'ai' | 'convert' | 'color' | 'export', anchor: HTMLElement): void;
   selectionChanged(sel: LassoSelection | null): void;
   /** A lasso tap on an object: open it for editing (mind map, formula, text, labelled shape). */
   tapItem?(r: PageRect, x: number, y: number): boolean;
@@ -46,8 +46,8 @@ export interface LassoHost {
   copied?(plain: string): void;
   /** Pen / mouse held still at the start of a loop: open the page context menu there. */
   contextMenu?(r: PageRect, x: number, y: number): void;
-  /** Floating-bar actions the host offers (default: all). Ink on Markdown has no convert / AI yet. */
-  features?: { convert?: boolean; ai?: boolean };
+  /** Convert / AI default on; export is opt-in. Ink on Markdown has no convert / AI yet. */
+  features?: { convert?: boolean; ai?: boolean; export?: boolean };
 }
 
 export interface LassoSelection {
@@ -682,6 +682,7 @@ export class LassoController {
       if (this.h.features?.convert !== false && f.strokes.some((s) => s.tool !== 'highlighter')) add('to-text', t('convertMenu'), (b) => this.h.action('convert', b), 'is-primary');
       if (this.h.features?.ai !== false) add('sparkles', t('aiToolsMenu'), (b) => this.h.action('ai', b));
     }
+    if (this.h.features?.export) add('export', t('exportSelection'), (b) => this.h.action('export', b));
     const vw = this.h.viewport.clientWidth;
     const bw = bar.offsetWidth || 300;
     const above = p0[1] - PAD_PX - 90; // clear of the rotate handle

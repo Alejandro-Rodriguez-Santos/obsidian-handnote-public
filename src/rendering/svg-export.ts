@@ -1,4 +1,5 @@
 import type { Page, PageBackground, Stroke } from '../document/model';
+import type { Bounds } from '../document/board';
 import { pageRenderBox } from './paint';
 import type { GeometryCache } from '../document/geometry-cache';
 import { SvgPathSink, emitGeometry } from '../ink/outline';
@@ -213,8 +214,8 @@ function patternSvg(bg: PageBackground, x0: number, y0: number, x1: number, y1: 
  * Export one page as a standalone SVG document (vector, 1 unit = 1 pt). A whiteboard: its content bounds.
  * `imageHref`: the URL of an image item's src when it is already resolved (a vault image's blob URL).
  */
-export function pageToSvg(page: Page, cache: GeometryCache, opts: { background?: boolean; backgroundSvg?: string; imageHref?: (src: string) => string | null } = {}): string {
-  const box = pageRenderBox(page);
+export function pageToSvg(page: Page, cache: GeometryCache, opts: { box?: Bounds; background?: boolean; backgroundSvg?: string; imageHref?: (src: string) => string | null } = {}): string {
+  const box = opts.box ?? pageRenderBox(page);
   const w = f2(box.w);
   const h = f2(box.h);
   const parts: string[] = [];
