@@ -2,6 +2,58 @@
 
 Three automated layers plus the manual iPad protocol.
 
+## Obsidian Modal selection collision (custom.2 local fix, 2026-12-11)
+
+The real `Modal.open()` captures DOM focus / range state in its undocumented `selection`
+field **before** calling `onOpen()`. `DocumentExportModal` accidentally used the same
+runtime name for its lasso snapshot. Obsidian therefore replaced that snapshot with DOM
+state: the exporter received an undefined page and failed while reading `board` (or `doc`
+on the SVG path). Current-view export used `runPrepared()` and did not read this field.
+The host callback was already an arrow with the correct view binding; no binding fix was
+needed. Rename the plugin field to `selectionSnapshot`, preserving Obsidian's own state.
+
+Why earlier tests missed it: they already clicked the actual floating selection bar and
+format picker, but the minimal Modal stub only appended its element and called `onOpen()`.
+It did not model Obsidian's DOM-selection capture. The private base-class field is absent
+from `obsidian.d.ts`, so TypeScript's `private` modifier did not detect the collision either.
+The stub now reproduces the overwrite, and the new regression clicks both lasso menus
+and each format rather than invoking the exporter directly. With the old plugin code and
+the corrected stub, this test fails with the reported undefined-`board` error.
+
+Validation:
+
+- `npm run typecheck`, `npm run build`, `npm run package`, `npm run check:release`: PASS
+  (25 release checks). Version remains `0.12.10-custom.2`; nothing has been published.
+- `HN_ONLY='export:' HANDNOTE_CHROME=/usr/bin/chromium npm run test:browser`: 13 / 13 PASS.
+  Includes the Modal regression, mixed selectable objects, both lasso shapes, notebook /
+  board modes, all three formats, PNG clipboard output and the unchanged current-view PNG.
+- `npm test`: 372 / 374 PASS; only the same two known pressure-geometry snapshot failures.
+  They also reproduce on an untouched archive of `6da1e54`. The two export-focused unit
+  modules pass separately (10 / 10).
+- Full Chromium suite: 125 / 128 reported PASS. Only the three previously documented
+  toolbar-order, pen-slider-count and shape-pen-scribble assertions fail. Optional model /
+  font cases still log SKIPPED when assets are absent (the runner counts those as PASS).
+- An explicitly authorized private note was copied into `test-vault-private-lasso/` and
+  reproduced the failure before the fix. After the fix, its ink passes both lassos and all
+  formats, for six explicit saves and six PNG copies. Private saves / clipboard data stay
+  in the isolated browser's memory; no private image is put on the OS clipboard or captured
+  in screenshots. Source / copy hashes were verified without changing the original note.
+
+Private-fixture rerun (opt-in only; first supply a user-authorized copy):
+
+```bash
+HN_EXPORT_FIXTURE='test-vault-private-lasso/<copied-note>.handnote' \
+HN_ONLY='private selection export fixture:' HANDNOTE_CHROME=/usr/bin/chromium npm run test:browser
+```
+
+The fixture path must resolve inside that repository-local test vault. The vault and its
+private reproduction logs are excluded locally through `.git/info/exclude`, not committed.
+The copied fixture is retained for manual testing. Only the isolated vault's plugin files
+are refreshed from the local build; no external vault or original note is modified.
+Obsidian was not launched. Real Obsidian / Safari / iPad revalidation remains manual:
+load the prepared build yourself in the isolated test vault, repeat both lasso modes with
+PNG / SVG / PDF, and verify save / copy and the More menu's current-view PNG.
+
 ## Lasso selection and current-view exports (2026-12-11)
 
 - `npm run typecheck`, `npm run build`, `npm run package` and `npm run check:release`:

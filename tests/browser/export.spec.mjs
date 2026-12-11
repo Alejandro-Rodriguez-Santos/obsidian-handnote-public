@@ -1,4 +1,6 @@
 import { PDFDocument } from 'pdf-lib';
+import { readFile, realpath } from 'node:fs/promises';
+import path from 'node:path';
 
 export const tests = [];
 const t = (name, fn) => tests.push({ name, fn, isolatedContext: true });
@@ -232,6 +234,14 @@ async function selectionFixture(page, board, mode) {
 async function chooseSelectionFormat(page, format) {
   await page.locator('.hn-lasso-bar').getByRole('button', { name: 'Export selection', exact: true }).click();
   await page.locator('.hn-selection-export').getByRole('button', { name: `Export as ${format.toUpperCase()}`, exact: true }).click();
+  // Fail promptly with the export error instead of hiding a Modal lifecycle regression
+  // behind a 30-second timeout while waiting for the ready button.
+  await page.waitForFunction(() => {
+    const modal = document.querySelector('.test-modal');
+    return modal?.textContent.includes('Export failed:') || [...(modal?.querySelectorAll('button') ?? [])].some(b => b.textContent === 'Copy to clipboard');
+  });
+  const failure = await page.locator('.test-modal p').filter({ hasText: 'Export failed:' }).allTextContents();
+  if (failure.length) throw new Error(failure.join(' '));
   await page.getByRole('button', { name: 'Copy to clipboard', exact: true }).waitFor();
 }
 
@@ -354,6 +364,73 @@ t('selection export: SVG embeds local attachment blob images instead of temporar
   await chooseSelectionFormat(page, 'svg');
   const svg = Buffer.from((await save(page)).bytes).toString();
   assert(svg.includes('href="data:image/png;base64,') && !svg.includes('blob:'), 'saved SVG remains standalone after the attachment blob URL expires');
+});
+
+t('selection export: regression for Obsidian Modal selection capture through the contextual menu', async ({ page, base, assert }) => {
+  await open(page, base);
+  for (const mode of ['free', 'rect']) for (const format of ['png', 'svg', 'pdf']) {
+    await selectionFixture(page, false, mode);
+    // A real DOM selection is unrelated to the lasso's exported object snapshot.
+    await page.evaluate(() => {
+      const input = document.createElement('textarea'); input.id = 'modal-focus-regression';
+      input.value = 'DOM selection, not drawing objects'; document.body.append(input); input.focus(); input.select();
+    });
+    await chooseSelectionFormat(page, format);
+    const file = await save(page);
+    assert(file.name === `Export test selection.${format}` && file.bytes.length > 0, `${mode}/${format}: the real menu callback reaches export-ready after Modal.open captures focus`);
+    assert(await page.evaluate(() => window.__hn.serialize() === window.__selectionBefore), 'export does not modify the source drawing');
+    await page.locator('#modal-focus-regression').evaluate(el => el.remove());
+  }
+});
+
+// Opt-in only: copied user material never becomes a committed fixture or a screenshot.
+// The path must resolve inside the locally excluded, repository-local test vault.
+if (process.env.HN_EXPORT_FIXTURE) t('private selection export fixture: real copied ink through both lasso menus and all formats', async ({ page, base, assert }) => {
+  const repo = await realpath('.'), root = await realpath('test-vault-private-lasso'), fixture = await realpath(process.env.HN_EXPORT_FIXTURE);
+  if (!root.startsWith(repo + path.sep) || !fixture.startsWith(root + path.sep)) throw new Error('Private fixture must be inside the repository-local isolated test vault');
+  const text = await readFile(fixture, 'utf8');
+  await open(page, base);
+  // Never put private handwriting on the OS clipboard: exercise the same ClipboardItem
+  // and promised PNG path with an in-memory sink confined to this isolated context.
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+    write: async ([item]) => { window.__privateCopiedPng = await item.getType('image/png'); },
+  } }));
+  for (const mode of ['free', 'rect']) for (const format of ['png', 'svg', 'pdf']) {
+    await page.evaluate(({ text, mode }) => {
+      const h = window.__hn, ed = h.editor;
+      h.loadDocumentText(text);
+      const index = ed.getDocument().pages.findIndex(pg => pg.strokes.some(s => s.samples.length));
+      if (index < 0) throw new Error('Private fixture contains no selectable ink');
+      const pg = ed.getDocument().pages[index], ink = pg.strokes.find(s => s.samples.length);
+      const [x0, y0, x1, y1] = ed.cache.get(ink).bbox;
+      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+      const rx = (x1 - x0) / 2 * Math.SQRT2 + 12, ry = (y1 - y0) / 2 * Math.SQRT2 + 12;
+      ed.setTool('lasso'); ed.getSettings().lasso.mode = mode;
+      const rect = ed.rects.find(r => r.page.id === pg.id);
+      ed.setView({ x: rect.x + cx - 180, y: rect.y + cy - 180, zoom: 1 });
+      const points = mode === 'rect' ? [[cx - rx, cy - ry], [cx + rx, cy + ry]] : Array.from({ length: 41 }, (_, i) => {
+        const a = i * Math.PI * 2 / 40; return [cx + rx * Math.cos(a), cy + ry * Math.sin(a)];
+      });
+      // Exercise the lasso's own picking and contextual bar, not openSelectionExport directly.
+      ed.lasso.pointerBegin(rect, ...points[0], 91);
+      for (const point of points.slice(1)) ed.lasso.pointerMove(rect, ...point);
+      ed.lasso.pointerEnd(rect, true);
+      if (!ed.lasso.selection?.strokeIds.has(ink.id)) throw new Error('Private fixture ink was not selected');
+      window.__selectionBefore = h.serialize();
+    }, { text, mode });
+    await chooseSelectionFormat(page, format);
+    const file = await save(page);
+    assert(file.type === ({ png: 'image/png', svg: 'image/svg+xml', pdf: 'application/pdf' })[format] && file.bytes.length > 0,
+      `${mode}/${format}: private copied ink reaches export-ready and explicit in-memory saving`);
+    assert(await page.evaluate(() => window.__hn.serialize() === window.__selectionBefore), 'private fixture drawing remains unchanged');
+    await chooseSelectionFormat(page, format);
+    const saves = await page.evaluate(() => window.__saveCalls);
+    await page.getByRole('button', { name: 'Copy to clipboard', exact: true }).click();
+    await page.waitForFunction(() => !document.querySelector('.test-modal'));
+    assert(await page.evaluate(saves => window.__privateCopiedPng?.type === 'image/png' && window.__privateCopiedPng.size > 0 &&
+      window.__saveCalls === saves && window.__hn.serialize() === window.__selectionBefore, saves),
+      `${mode}/${format}: private PNG copy stays in browser memory with no file or document changes`);
+  }
 });
 
 t('current-view export: the More action offers save/copy with the original PNG framing and no automatic write', async ({ page, base, assert }) => {

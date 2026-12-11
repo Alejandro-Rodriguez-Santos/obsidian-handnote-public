@@ -12,9 +12,18 @@ function element(tag = 'div', parent?: HTMLElement, options: any = {}): any {
 }
 export class Modal {
   modalEl = element(); titleEl = element('h2',this.modalEl); contentEl = element('div',this.modalEl);
+  shouldRestoreSelection = true;
   constructor(public app: any) { this.modalEl.className = 'test-modal'; }
   onOpen() {} onClose() {}
-  open() { document.body.append(this.modalEl); this.onOpen(); }
+  open() {
+    // Obsidian Modal.open overwrites its undocumented `selection` field before onOpen.
+    // Keep that field out of the stub's public type, as it is absent from obsidian.d.ts.
+    // Plugin subclasses must not store their own export data under this runtime name.
+    Object.assign(this, { selection: this.shouldRestoreSelection ? {
+      win: window, range: null, focusEl: document.activeElement, focusVisible: false,
+    } : null });
+    document.body.append(this.modalEl); this.onOpen();
+  }
   close() { this.onClose(); this.modalEl.remove(); }
 }
 export class Setting {

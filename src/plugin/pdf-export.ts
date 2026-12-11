@@ -47,7 +47,9 @@ export class DocumentExportModal extends Modal {
   private makeClipboardImage: (() => Promise<Blob>) | null = null;
   constructor(app: App, private view: HandNoteView | null, private format: Format, private exportScope?: ExportScope, private index?: number,
     private prepared?: { file: TFile; description?: boolean; make(signal: AbortSignal, report: (n: number, total: number) => void): Promise<File> },
-    private selection?: SelectionExport) { super(app); }
+    // Modal.open owns an undocumented `selection` field for DOM focus/range restoration.
+    // A TypeScript-private parameter property of that name would be overwritten on open.
+    private readonly selectionSnapshot?: SelectionExport) { super(app); }
   onOpen(): void {
     this.titleEl.setText(t(this.format === 'pdf' ? 'exportPdf' : this.format === 'png' ? 'exportPagePng' : 'exportPageSvg'));
     if (this.prepared) { void this.runPrepared(); return; }
@@ -111,15 +113,15 @@ export class DocumentExportModal extends Modal {
     const view = this.view; if (!view) return;
     const file = view.file, editor = view.editor;
     if (!file || !editor) return;
-    if (!this.selection) editor.commitPending();
+    if (!this.selectionSnapshot) editor.commitPending();
     const doc = view.getDocument(); if (!doc) return;
     const current = this.index ?? editor.currentPageIndex();
     const indices = Array.isArray(scope) ? scope : scope ? doc.pages.map((_, i) => i) : [current];
     if (!indices.length || indices.some(i => !Number.isInteger(i) || i < 0 || i >= doc.pages.length)) return;
     // Snapshot: edits made while the export yields must not change its page contents.
-    const pages = structuredClone(this.selection ? [this.selection.page] : indices.map(i => doc.pages[i]));
-    const boxes = this.selection ? [structuredClone(this.selection.box)] : undefined;
-    const suffix = this.selection ? ' selection' : scope === true || editor.isBoard ? '' : pages.length === 1 ? ` p${indices[0] + 1}` : ' selected';
+    const pages = structuredClone(this.selectionSnapshot ? [this.selectionSnapshot.page] : indices.map(i => doc.pages[i]));
+    const boxes = this.selectionSnapshot ? [structuredClone(this.selectionSnapshot.box)] : undefined;
+    const suffix = this.selectionSnapshot ? ' selection' : scope === true || editor.isBoard ? '' : pages.length === 1 ? ` p${indices[0] + 1}` : ' selected';
     const stem = `${file.basename}${suffix}`;
     const signal = this.controller.signal;
     active = true; this.contentEl.empty();
@@ -135,9 +137,9 @@ export class DocumentExportModal extends Modal {
           signal.throwIfAborted(); report(i + 1, pages.length);
           const page = pages[i];
           const vectorSvg = this.format === 'svg' && !page.doc && !page.board?.frames.some(frame => frame.doc);
-          if (vectorSvg || (this.selection && this.format === 'svg')) await prepareExportPage(page, signal, i + 1);
+          if (vectorSvg || (this.selectionSnapshot && this.format === 'svg')) await prepareExportPage(page, signal, i + 1);
           let imageHref: ((src: string) => string | null) | undefined;
-          if (this.selection && this.format === 'svg') {
+          if (this.selectionSnapshot && this.format === 'svg') {
             const hrefs = await selectionImageHrefs(page, signal);
             imageHref = src => hrefs.get(src) ?? null;
           }

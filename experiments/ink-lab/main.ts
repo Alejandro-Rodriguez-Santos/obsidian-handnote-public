@@ -277,6 +277,8 @@ function exportView(): HandNoteView {
   selfTest: async () => selfTestReport(await runSelfTest(local, () => undefined)),
   editor,
   serialize: () => serializeDocument(editor.getDocument()),
+  /** Optional, locally supplied regression fixtures; never loads a vault by itself. */
+  loadDocumentText: (text: string) => editor.setDocument(parseDocument(text).doc),
   saves: () => saves,
   exports: () => exports,
   perf: () => editor.perf.snapshot(),
